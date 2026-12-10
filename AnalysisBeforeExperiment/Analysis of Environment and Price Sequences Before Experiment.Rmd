@@ -1,0 +1,302 @@
+---
+title: "Analysis of Environment and Price Sequences Before Experiment"
+author: "ChinYen, Chiang"
+date: "2024-11-05"
+output: 
+  html_document: 
+    output_dir: "AnalysisBeforeExperiment"
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+# Global setup
+library(here)
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, root.dir = here::here(".."), fig.width = 12, cols.print=8)
+# cat("Current working directory: ", getwd())
+# setwd(here::here(".."))
+```
+
+```{r}
+# load optimal model functions and sine wave functions for generating price sequences
+# Create functions of optimal models
+# print(getwd())
+source(here("AnalysisBeforeExperiment", "Optimal Models.R"))
+source(here("trialGeneration", "sineWaveFunctions.R"))
+```
+
+```{r}
+# plotting function
+library(ggplot2)
+create_plot <- function(data, mu_func, seq_len, title, y_limit, hline_value) {
+  ggplot(data, aes(x = Position, y = OptimalThreshold)) +
+    geom_point(size = 2, aes(shape = "Optimal Threshold")) +
+    geom_line(aes(linetype = "Optimal Threshold")) +
+    geom_text(aes(label = round(OptimalThreshold, digit = 0), vjust= 1.5), size = 3.5) + # numbers on thresholds
+    labs(x = "Position", y = "Price") +
+    ylim(y_limit) +
+    geom_hline(yintercept = hline_value, linetype = "dotted", col = "azure4") +
+    geom_point(aes(x = Position, y = mu, shape = "Mean of Distributions"), size = 2) +
+    geom_errorbar(aes(ymin = mu - sdn, ymax = mu + sdn), width = .2, position = position_dodge(.9)) +
+    ggtitle(title) +
+    stat_function(fun = function(x) mu_func(x, seq_len = seq_len), aes(linetype = "Mean of Distributions")) +
+    theme(
+      plot.margin = unit(c(1, 1, 1, 1), "cm"),
+      panel.background = element_blank(),
+      plot.title = element_text(size = 20, face = "bold", hjust = 0.5, margin = margin(b = 15)),
+      axis.line = element_line(color = "black"),
+      axis.title = element_text(size = 20, color = "black", face = "bold"),
+      axis.text = element_text(size = 20, color = "black"),
+      axis.text.x = element_text(margin = margin(t = 10)),
+      axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(margin = margin(r = 10)),
+      # legend.position = c(0.6, 0.325),
+      legend.position = "right",
+      legend.text = element_text(size = 10),
+      legend.margin = margin(t = 5, l = 5, r = 5, b = 5)
+    ) +
+    scale_linetype_manual("", values = c(2, 1)) +
+    scale_shape_manual("", values = c(16, 6)) +
+    guides(
+      fill = guide_legend(
+        keywidth = 0.5,
+        keyheight = 0.5,
+        default.unit = "cm"
+      )
+    )
+}
+```
+
+```{r}
+# calculating probability of stopping at each position
+probStopCalculation <- function(optimumSol, SeqLen){
+  probContinue = 1
+  probStop = c()
+  for(i in 1:(SeqLen-1)){
+    probStopConditional = pnorm(optimumSol[i, "OptimalThreshold"], optimumSol[i,"mu"], optimumSol[i,"sdn"])
+    probStopUnconditional = probContinue*probStopConditional
+    probStop = c(probStop, probStopUnconditional)
+    probContinue = probContinue*(1-probStopConditional)
+  }
+  probStop[SeqLen] = 1-sum(probStop)
+  return(probStop)
+}
+```
+
+```{r}
+# read Exp data
+nSteps = 10
+
+Positions = (1:nSteps)
+
+starting = 1000
+
+increasTroughMuList = increasTroughMuFunc(Positions, seq_len = nSteps) # Create Mean value at each position
+
+decreasTroughMuList = decreasTroughMuFunc(Positions, seq_len = nSteps) # Create reverse pattern Mean value at each position
+
+increasTroughSDList = rep(max(abs(increasTroughMuList-starting)), nSteps) # Create standard deviation at each position
+
+decreasTroughSDList = rep(max(abs(decreasTroughMuList-starting)), nSteps) # Create reverse pattern standard deviation at each position
+
+library(jsonlite)
+# Read the JSON data from the file
+json_data <- readLines(here("generateTrials_sineWave.js"))
+
+# Remove the "allseqs = " prefix to get the pure JSON string
+json_string <- sub("allseqs = ", "", json_data)
+
+# Parse the JSON string into an R object
+parsed_data <- fromJSON(json_string)
+
+increaseTroghPriceDF = data.frame(matrix(ncol = 10))
+decreaseTroghPriceDF = data.frame(matrix(ncol = 10))
+for (i in 1:nrow(parsed_data$increasTrough)) {
+    increaseTroghPriceDF[i,] = parsed_data$increasTrough[[2]][[i]]
+    decreaseTroghPriceDF[i,] = parsed_data$decreasTrough[[2]][[i]]
+}
+
+```
+
+```{r}
+# run optimal model with expeirment price sequence
+
+run_simulation_ExpStimulus <- function(optimum_threshold, mu_list, sd_list, seq_len, ExpPriceDF) {
+  simulation_df <- data.frame(trial = integer(), StopPosition = integer(), ExactPrice = integer())
+  for (trial in 1:nrow(ExpPriceDF)) {
+    price_list <- unname(unlist(ExpPriceDF[trial,]))
+    stop_position <- which(optimum_threshold >= price_list)[1]
+    if (is.na(stop_position)) {
+      stop_position <- seq_len
+    }
+    simulation_df[trial, ] <- c(trial, stop_position, price_list[stop_position])
+  }
+  return(simulation_df)
+}
+```
+
+# Condition: Increasing Amplitude Within Troughs
+
+#### Price Sequence Summary
+```{r}
+library(tidyr)
+library(dplyr) # Add dplyr library
+colnames(increaseTroghPriceDF) = 1:10
+df = gather(increaseTroghPriceDF)
+colnames(df) = c("Position", "Price")
+
+# Summarize Price by Position
+summary_df <- df %>%
+  group_by(Position) %>%
+  summarize(
+    mean_price = mean(Price, na.rm = TRUE),
+    median_price = median(Price, na.rm = TRUE),
+    sd_price = sd(Price, na.rm = TRUE),
+    min_price = min(Price, na.rm = TRUE),
+    max_price = max(Price, na.rm = TRUE)
+  ) %>%
+  arrange(as.numeric(Position)) # Arrange by Position
+
+summary_df = as.data.frame(summary_df)
+summary_df$theoretical_mean = increasTroughMuList
+summary_df$theoretical_sd = increasTroughSDList
+summary_df
+```
+
+#### Optimal model's thresholds and probability of stopping at each position
+```{r}
+SeqLen = 10
+
+Positions = (1:SeqLen)
+
+starting = 1000
+
+muList = increasTroughMuFunc(Positions, seq_len = nSteps) # Create Mean value at each position
+
+sdList = rep(max(abs(increasTroughMuList-starting)), nSteps) # Create standard deviation at each position
+
+optimumSol = OptimalModel_NormDist_Min(SeqLen = SeqLen,
+                                       muList = muList,
+                                       sdnList = sdList
+                                       )
+optimumSol$Probability = probStopCalculation(optimumSol, SeqLen)
+optimumSol
+```
+
+```{r}
+# Set the optimal threshold for the last position to NA, since it must be accepted.
+optimumSol[SeqLen,"OptimalThreshold"] = NA
+```
+
+```{r}
+# Optimal thresholds within experiment price sequence, preparing data frame for plotting
+ExpStimulusSimDF = run_simulation_ExpStimulus(optimumSol$OptimalThreshold, muList, sdList, SeqLen, increaseTroghPriceDF)
+```
+
+#### Environment, optimal threshold, and probability of optimal model stopping at each position
+```{r}
+p1 = create_plot(optimumSol, mu_func = increasTroughMuFunc, SeqLen, "Cond: Increasing Amplitude Within Troughs", c(0, 2000), 1000)
+# Combine the histogram with existing plot and add a secondary y-axis
+combined_plot <- p1 +
+  geom_bar(data = optimumSol, aes(x = Position, y = Probability * 1500, fill = "Theoretical probability of optimal stopping position"), stat = "identity", alpha = 0.4, width = 0.2, position = position_dodge(width = 0.3)) +
+  geom_histogram(data = ExpStimulusSimDF, aes(x = StopPosition + 0.2, y = ..count.. / sum(..count..) * 1500, fill = "Actual proportion of optimal stopping position within Experiment"), 
+                 binwidth = 0.2, alpha = 0.4, position = position_dodge(width = 0.3), inherit.aes = FALSE) +
+  scale_fill_manual(values = c("Theoretical probability of optimal stopping position" = "red", "Actual proportion of optimal stopping position within Experiment" = "blue"), 
+                    name = "Legend") +
+  scale_y_continuous(
+    name = "Price",
+    limits = c(0, 1500),  # Set limits for the primary y-axis
+    sec.axis = sec_axis(~ ./ 1500, name = "Probability", breaks = seq(0, 1, by = 0.2), labels = seq(0, 1, by = 0.2)),  # Transform primary y-axis to secondary y-axis
+    expand = c(0, 0)
+  ) +
+  labs(y = "Price / Probability")
+
+# Print the combined plot
+combined_plot
+```
+
+
+# Condition: Decreasing Amplitude Within Troughs
+
+
+#### Price Sequence Summary
+
+It should be the same as the other condition, but the price sequences at 3rd and 4th position swapped with 7th and 8th position.
+
+```{r}
+colnames(decreaseTroghPriceDF) = 1:10
+df = gather(decreaseTroghPriceDF)
+colnames(df) = c("Position", "Price")
+
+# Summarize Price by Position
+summary_df <- df %>%
+  group_by(Position) %>%
+  summarize(
+    mean_price = mean(Price, na.rm = TRUE),
+    median_price = median(Price, na.rm = TRUE),
+    sd_price = sd(Price, na.rm = TRUE),
+    min_price = min(Price, na.rm = TRUE),
+    max_price = max(Price, na.rm = TRUE)
+  ) %>%
+  arrange(as.numeric(Position)) # Arrange by Position
+
+summary_df = as.data.frame(summary_df)
+summary_df$theoretical_mean = decreasTroughMuList
+summary_df$theoretical_sd = decreasTroughSDList
+summary_df
+```
+
+
+#### Optimal model's thresholds and probability of stopping at each position
+```{r}
+SeqLen = 10
+
+Positions = (1:SeqLen)
+
+starting = 1000
+
+muList = decreasTroughMuFunc(Positions, seq_len = nSteps) # Create reverse pattern Mean value at each position
+
+
+sdList = rep(max(abs(decreasTroughMuList-starting)), nSteps) # Create reverse pattern standard deviation at each position
+
+optimumSol = OptimalModel_NormDist_Min(SeqLen = SeqLen,
+                                       muList = muList,
+                                       sdnList = sdList
+                                       )
+
+optimumSol$Probability = probStopCalculation(optimumSol, SeqLen)
+optimumSol
+```
+
+```{r}
+optimumSol[SeqLen,"OptimalThreshold"] = NA
+```
+
+```{r}
+# Calculate the optimal threshold and probability of stopping at each position
+ExpStimulusSimDF = run_simulation_ExpStimulus(optimumSol$OptimalThreshold, muList, sdList, SeqLen, decreaseTroghPriceDF)
+```
+
+
+#### Environment, optimal threshold, and probability of optimal model stopping at each position
+```{r}
+
+p1 = create_plot(optimumSol, mu_func = decreasTroughMuFunc, SeqLen, "Cond: Decreasing Amplitude Within Troughs", c(0, 1000), 1000)
+# Combine the histogram with existing plot and add a secondary y-axis
+combined_plot <- p1 +
+  geom_bar(data = optimumSol, aes(x = Position, y = Probability * 1500, fill = "Theoretical probability of optimal stopping position"), stat = "identity", alpha = 0.4, width = 0.2, position = position_dodge(width = 0.3)) +
+  geom_histogram(data = ExpStimulusSimDF, aes(x = StopPosition + 0.2, y = ..count.. / sum(..count..) * 1500, fill = "Actual proportion of optimal stopping position within Experiment"), 
+                 binwidth = 0.2, alpha = 0.4, position = position_dodge(width = 0.3), inherit.aes = FALSE) +
+  scale_fill_manual(values = c("Theoretical probability of optimal stopping position" = "red", "Actual proportion of optimal stopping position within Experiment" = "blue"), 
+                    name = "Legend") +
+  scale_y_continuous(
+    name = "Price",
+    limits = c(0, 1500),  # Set limits for the primary y-axis
+    sec.axis = sec_axis(~ ./ 1500, name = "Probability", breaks = seq(0, 1, by = 0.2), labels = seq(0, 1, by = 0.2)),  # Transform primary y-axis to secondary y-axis
+    expand = c(0, 0)
+  ) +
+  labs(y = "Price / Probability")
+
+# Print the combined plot
+combined_plot
+```
